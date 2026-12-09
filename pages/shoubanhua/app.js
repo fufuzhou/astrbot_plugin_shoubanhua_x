@@ -654,6 +654,7 @@
             <label class="form-label">接口模式</label>
             <select class="form-select provider-mode" data-idx="${idx}">
               <option value="openai_image" ${p.interface_mode === 'openai_image' ? 'selected' : ''}>openai_image (DALL-E 格式)</option>
+              <option value="openai_image_multipart" ${p.interface_mode === 'openai_image_multipart' ? 'selected' : ''}>openai_image_multipart (图生图上传单张参考图)</option>
               <option value="openai_chat" ${p.interface_mode === 'openai_chat' ? 'selected' : ''}>openai_chat (Chat 生图)</option>
               <option value="gemini_official" ${p.interface_mode === 'gemini_official' ? 'selected' : ''}>gemini_official (Google Gemini 原生)</option>
               <option value="custom_endpoint" ${p.interface_mode === 'custom_endpoint' ? 'selected' : ''}>custom_endpoint (自定义完整端点)</option>

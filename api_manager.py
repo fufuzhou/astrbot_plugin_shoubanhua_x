@@ -178,7 +178,7 @@ class ApiManager:
     def _get_interface_mode(self) -> str:
         """读取新版接口模式，并兼容旧版 generic 配置。"""
         mode = str(self.config.get("interface_mode", "") or "").strip().lower()
-        valid_modes = {"openai_image", "openai_chat", "gemini_official", "custom_endpoint"}
+        valid_modes = {"openai_image", "openai_image_multipart", "openai_chat", "gemini_official", "custom_endpoint"}
         if mode in valid_modes:
             return mode
 
@@ -515,13 +515,14 @@ class ApiManager:
     async def _call_images_api_multipart(self, images: List[bytes], prompt: str,
                                          model: str, key: str, base_url: str, proxy: str = None,
                                          generation_params: Dict = None,
-                                         exact_endpoint: bool = False) -> bytes | str:
+                                         exact_endpoint: bool = False,
+                                         single_image: bool = False) -> bytes | str:
         """以 multipart/form-data 方式调用 Images API，兼容部分仅接受文件上传的编辑接口"""
         has_input_image = bool(images)
         candidate_urls = [base_url.rstrip("/")] if exact_endpoint else self._build_candidate_generic_image_urls(
             base_url, has_input_image=has_input_image
         )
-        logger.info(f"Retry Images API with multipart/form-data, candidate urls: {candidate_urls}")
+        logger.info(f"Calling Images API with multipart/form-data, candidate urls: {candidate_urls}")
 
         headers = {
             "Authorization": f"Bearer {key}"
@@ -558,7 +559,8 @@ class ApiManager:
                         filename = f"input_{i}.{ext}"
                         if i == 0:
                             form.add_field("image", img, filename=filename, content_type=mime)
-                        form.add_field("images", img, filename=filename, content_type=mime)
+                        if not single_image:
+                            form.add_field("images", img, filename=filename, content_type=mime)
 
                 current_proxy = self._get_request_proxy(url, proxy)
                 async with session.post(url, data=form, headers=headers, proxy=current_proxy, timeout=timeout) as resp:
@@ -603,8 +605,18 @@ class ApiManager:
     async def call_images_api(self, images: List[bytes], prompt: str,
                                model: str, key: str, base_url: str, proxy: str = None,
                                generation_params: Dict = None,
-                               exact_endpoint: bool = False) -> bytes | str:
-        """调用 Images API (DALL-E 风格接口) - 作为 fallback"""
+                               exact_endpoint: bool = False,
+                               single_image_multipart: bool = False) -> bytes | str:
+        """调用 Images API 生成或编辑图片。"""
+        if single_image_multipart and images:
+            if len(images) != 1:
+                return "此供应商的图生图接口只接受一张参考图，请只上传一张图片。"
+            return await self._call_images_api_multipart(
+                images, prompt, model, key, base_url, proxy,
+                generation_params=generation_params,
+                exact_endpoint=exact_endpoint,
+                single_image=True,
+            )
 
         has_input_image = bool(images)
         candidate_urls = [base_url.rstrip("/")] if exact_endpoint else self._build_candidate_generic_image_urls(
@@ -1041,11 +1053,12 @@ class ApiManager:
             else:
                 custom_kind = "image"
 
-        if interface_mode == "openai_image" or custom_kind == "image":
+        if interface_mode in {"openai_image", "openai_image_multipart"} or custom_kind == "image":
             return await self.call_images_api(
                 images, prompt, effective_model, key, base, proxy,
                 generation_params=generation_params,
                 exact_endpoint=(interface_mode == "custom_endpoint"),
+                single_image_multipart=(interface_mode == "openai_image_multipart"),
             )
 
         if interface_mode == "openai_chat" and self.config.get("generic_prefer_images_api", False):
@@ -1354,11 +1367,12 @@ class ApiManager:
             else:
                 custom_kind = "image"
 
-        if interface_mode == "openai_image" or custom_kind == "image":
+        if interface_mode in {"openai_image", "openai_image_multipart"} or custom_kind == "image":
             return await self.call_images_api(
                 images, prompt, model, key, base, proxy,
                 generation_params=generation_params,
                 exact_endpoint=(interface_mode == "custom_endpoint"),
+                single_image_multipart=(interface_mode == "openai_image_multipart"),
             )
 
         # 对于明确使用 Generic 图片接口的站点，可配置为优先直连 Images API

@@ -16,9 +16,9 @@ help: |
   - #手办化帮助 - 查看详细帮助
   - #手办化查询次数 - 查看剩余生图配额
   - #手办化今日统计 - (管理员)查看今日调用榜
-version: v3.1.3
+version: v3.1.4
 author: cunzaijiang
-repo: https://github.com/cunzaijiang/astrbot_plugin_shoubanhua_x
+repo: https://github.com/fufuzhou/astrbot_plugin_shoubanhua_x
 pages:
   - name: shoubanhua
     title: 手办化x

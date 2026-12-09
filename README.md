@@ -88,7 +88,7 @@ https://github.com/cunzaijiang/astrbot_plugin_shoubanhua_x
 
 | 配置项 | 类型 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `interface_mode` | string | `openai_image` | 接口模式 (`openai_image` / `openai_chat` / `gemini_official`) |
+| `interface_mode` | string | `openai_image` | 接口模式 (`openai_image` / `openai_image_multipart` / `openai_chat` / `gemini_official` / `custom_endpoint`) |
 | `base_url` | string | - | 中转 API 接口地址 |
 | `api_keys` | string | - | API Key 池（每行一个） |
 | `model` | string | `gpt-image-2` | 默认生图模型 |
@@ -97,6 +97,10 @@ https://github.com/cunzaijiang/astrbot_plugin_shoubanhua_x
 | `image_cleanup_ratio` | float | `0.5` | 超限自动清理比例 (0.1 ~ 0.9) |
 | `provider_failover_threshold` | int | `1` | 供应商失败重试与故障转移阈值 (1 ~ 3次) |
 | `backup_providers` | list | `[]` | 备用供应商列表 |
+
+### 对接只接受单张参考图的 Images API
+
+在对应的主供应商或备用供应商中，将接口模式设为 `openai_image_multipart`。基础地址填写服务地址（例如 `http://host:8000`），模型填写服务提供的模型 ID。图生图通过 `/v1/images/edits` 的表单字段 `image` 上传一张图片，文生图通过 `/v1/images/generations` 发送 JSON。对分辨率有白名单的服务，请选择服务接受的分辨率。
 
 ---
 
