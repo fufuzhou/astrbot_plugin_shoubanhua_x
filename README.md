@@ -39,7 +39,7 @@ https://github.com/fufuzhou/astrbot_plugin_shoubanhua_x
 安装后点击 AstrBot 左侧导航中的 **「手办化x」** 即可进入全新 Neo-Brutalism Web 控制台：
 
 1. **📊 仪表盘概览 (Overview)**：查看今日活跃用户、今日成功生图调用总数、历史图片总量与磁盘占用，并在画廊中浏览/清理所有生成的图片。
-2. **🎨 生图工作台 (Studio)**：支持在网页端直接上传参考图、输入提示词并实时调试生成效果。
+2. **🎨 生图工作台 (Studio)** 支持同时选择多张参考图，按编号预览、调整顺序、移除或清空。
 3. **📋 预设管理 (Presets)**：可视化查看、编辑、新增所有内置与自定义预设提示词（Prompt）。
 4. **⚙️ 插件配置 (Config)**：在线修改模型名称、分辨率、存储容量上限（GB）、清理比例等参数，实时热重载。
 5. **🌐 供应商与故障转移 (Providers)**：配置多套备用 API 渠道及重试阈值，高并发下无缝容灾。
@@ -97,6 +97,24 @@ https://github.com/fufuzhou/astrbot_plugin_shoubanhua_x
 | `image_cleanup_ratio` | float | `0.5` | 超限自动清理比例 (0.1 ~ 0.9) |
 | `provider_failover_threshold` | int | `1` | 供应商失败重试与故障转移阈值 (1 ~ 3次) |
 | `backup_providers` | list | `[]` | 备用供应商列表 |
+
+### 火山方舟 Seedream 5.5 多图参考
+
+直连火山方舟北京地域时，在「插件配置」中填写下表中的值。API Key 填在密钥池中。
+
+| 配置项 | 推荐值 |
+| --- | --- |
+| 接口模式 | `custom_endpoint` |
+| 接口地址 | `https://ark.cn-beijing.volces.com/api/v3/images/generations` |
+| 默认模型 | `doubao-seedream-5-5-261028` |
+
+也可以选择 `openai_image`，基础地址填 `https://ark.cn-beijing.volces.com/api/v3`。这两种配置都会调用方舟的图片生成接口。普通生图最多可传 10 张参考图。单图使用 `image` 字符串，多图使用有序字符串数组。详见[方舟图片生成 API](https://docs.volcengine.com/docs/ark/image-generation-api?lang=zh)。
+
+- **工作台**　点击「添加参考图」多选或分次追加。用箭头调整顺序，用 × 移除单张。提示词可以写「保留图 1 的人物，使用图 2 的服装和图 3 的场景」。每次生成会把参考图一起提交。手动上传的图片优先，清空后恢复使用预设参考图或文生图。
+- **聊天**　将图片和指令放在同一条消息中，或引用包含多张图片的消息发送 `#bnn 将图一的物品放在左侧，图二的物品放在右侧`。
+- **人设写真**　「上传照片」可以多选，照片按选择顺序逐张保存为固定参考图。
+
+生成后可在工作台结果下方查看参考图数量。方舟请求日志中的 `参考图数量=2` 表示插件准备发送两张参考图。如果旧版工作台仍然只显示单图上传，请重载插件并刷新页面。
 
 ### 对接只接受单张参考图的 Images API
 

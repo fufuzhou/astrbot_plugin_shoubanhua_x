@@ -414,6 +414,10 @@ class ApiManager:
             return 'image/gif'
         elif data.startswith(b'RIFF') and data[8:12] == b'WEBP':
             return 'image/webp'
+        elif data.startswith(b'BM'):
+            return 'image/bmp'
+        elif data.startswith((b'II*\x00', b'MM\x00*')):
+            return 'image/tiff'
         return 'image/png' # 默认
 
     def _normalize_generic_chat_url(self, base_url: str) -> str:
@@ -602,38 +606,42 @@ class ApiManager:
             err_msg = str(e) or type(e).__name__
             return f"系统错误: {err_msg}"
 
-    async def call_images_api(self, images: List[bytes], prompt: str,
-                               model: str, key: str, base_url: str, proxy: str = None,
-                               generation_params: Dict = None,
-                               exact_endpoint: bool = False,
-                               single_image_multipart: bool = False) -> bytes | str:
-        """调用 Images API 生成或编辑图片。"""
-        if single_image_multipart and images:
-            if len(images) != 1:
-                return "此供应商的图生图接口只接受一张参考图，请只上传一张图片。"
-            return await self._call_images_api_multipart(
-                images, prompt, model, key, base_url, proxy,
-                generation_params=generation_params,
-                exact_endpoint=exact_endpoint,
-                single_image=True,
-            )
+    @staticmethod
+    def _ark_image_endpoint(base_url: str, exact_endpoint: bool) -> str | None:
+        """方舟北京直连使用同一个生图地址。自定义端点只匹配完整路径。"""
+        origin = "https://ark.cn-beijing.volces.com"
+        endpoint = origin + "/api/v3/images/generations"
+        base = (base_url or "").strip().rstrip("/")
+        if base == endpoint:
+            return endpoint
+        if not exact_endpoint and base in {origin, origin + "/api", origin + "/api/v3"}:
+            return endpoint
+        return None
 
-        has_input_image = bool(images)
-        candidate_urls = [base_url.rstrip("/")] if exact_endpoint else self._build_candidate_generic_image_urls(
-            base_url, has_input_image=has_input_image
-        )
-        logger.info(f"Fallback to Images API, candidate urls: {candidate_urls}")
+    def _build_ark_image_payload(self, images: List[bytes], prompt: str, model: str,
+                                 generation_params: Dict) -> Dict:
+        """按方舟生成接口传递参考图，保持消息中的原始顺序。"""
+        size = generation_params["size"]
+        if model.startswith("doubao-seedream-5-5-"):
+            # 通用 1K 预设中的部分尺寸低于 Seedream 5.5 的 921600 像素下限。
+            # 只替换这些尺寸，保留宽高比以及其他合法的显式尺寸。
+            size = {
+                "1024x768": "1152x864", "768x1024": "864x1152",
+                "1040x832": "1120x896", "832x1040": "896x1120",
+                "1008x672": "1248x832", "672x1008": "832x1248",
+                "1344x576": "1568x672",
+            }.get(size, size)
+        payload = {"model": model, "prompt": prompt, "size": size, "response_format": "b64_json"}
+        if images:
+            refs = [
+                f"data:{self.get_mime_type(img)};base64,{base64.b64encode(img).decode('ascii')}"
+                for img in images
+            ]
+            payload["image"] = refs[0] if len(refs) == 1 else refs
+        return payload
 
-        headers = {
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {key}"
-        }
-
-        # 画质强化 Prompt
-        generation_params = generation_params or resolve_image_generation_params(
-            prompt, self.config.get("image_resolution", "1K"),
-            default_quality=self.config.get("image_quality", "auto"),
-        )
+    def _build_openai_image_payload(self, images: List[bytes], prompt: str, model: str,
+                                    generation_params: Dict) -> Dict:
         res_set = generation_params["resolution"]
         final_prompt = f"(Masterpiece, Best Quality, {res_set} Resolution), {prompt}" if res_set != "1K" else prompt
 
@@ -673,6 +681,50 @@ class ApiManager:
                 image_urls_payload.append(item_uri)
             payload["images"] = images_payload
             payload["image_urls"] = image_urls_payload
+        return payload
+
+    async def call_images_api(self, images: List[bytes], prompt: str,
+                               model: str, key: str, base_url: str, proxy: str = None,
+                               generation_params: Dict = None,
+                               exact_endpoint: bool = False,
+                               single_image_multipart: bool = False) -> bytes | str:
+        """调用 Images API 生成或编辑图片。"""
+        if single_image_multipart and images:
+            if len(images) != 1:
+                return "此供应商的图生图接口只接受一张参考图，请只上传一张图片。"
+            return await self._call_images_api_multipart(
+                images, prompt, model, key, base_url, proxy,
+                generation_params=generation_params,
+                exact_endpoint=exact_endpoint,
+                single_image=True,
+            )
+
+        has_input_image = bool(images)
+        ark_url = None if single_image_multipart else self._ark_image_endpoint(base_url, exact_endpoint)
+        if ark_url:
+            if model.startswith("doubao-seedream-5-5-") and len(images) > 10:
+                return f"Seedream 5.5 最多支持 10 张参考图，本次共收到 {len(images)} 张，请减少后重试。"
+            candidate_urls = [ark_url]
+        else:
+            candidate_urls = [base_url.rstrip("/")] if exact_endpoint else self._build_candidate_generic_image_urls(
+                base_url, has_input_image=has_input_image
+            )
+            logger.info(f"Fallback to Images API, candidate urls: {candidate_urls}")
+
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {key}"
+        }
+
+        generation_params = generation_params or resolve_image_generation_params(
+            prompt, self.config.get("image_resolution", "1K"),
+            default_quality=self.config.get("image_quality", "auto"),
+        )
+        if ark_url:
+            payload = self._build_ark_image_payload(images, prompt, model, generation_params)
+            logger.info(f"火山方舟请求 | 模型={model} | 参考图数量={len(images)} | 尺寸={payload['size']}")
+        else:
+            payload = self._build_openai_image_payload(images, prompt, model, generation_params)
 
         try:
             timeout_val = self.config.get("timeout", 120)
@@ -698,6 +750,10 @@ class ApiManager:
                                 err_msg = json.dumps(err_json, ensure_ascii=False)
                         except:
                             pass
+
+                        if ark_url:
+                            # 方舟只接受 JSON，不降级为文件上传或编辑接口。
+                            return f"火山方舟 API 错误 {resp.status}: {err_msg[:300]}"
 
                         if has_input_image and self._is_images_edits_unsupported_error(err_msg):
                             if idx < len(candidate_urls) - 1:
@@ -1020,8 +1076,8 @@ class ApiManager:
         if not key and interface_mode != "gemini_official":
             return "无可用 API Key"
 
-        # 如果指定了供应商模型，优先使用供应商模型
-        effective_model = provider.get("model") or model
+        # 主供应商使用本次选择的模型（含工作台覆盖值），备用供应商保留独立配置。
+        effective_model = model if provider.get("id") == "main" and model else provider.get("model") or model
 
         # 3. 构造请求
         headers = {"Content-Type": "application/json"}

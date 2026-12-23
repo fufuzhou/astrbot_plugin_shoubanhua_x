@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>手办化x · 控制台</title>
-  <link rel="stylesheet" href="./style.css?v=20261209-1" />
+  <link rel="stylesheet" href="./style.css?v=20261223-1" />
 </head>
 <body>
   <div class="app-container">
@@ -136,15 +136,28 @@
                 <input class="form-input" id="studioModelInput" placeholder="留空则使用默认配置模型" />
               </div>
 
-              <div class="form-group">
-                <label class="form-label">输入参考图片 (图生图选填)</label>
-                <input type="file" id="studioFileInput" accept="image/*" style="display: none;" />
-                <button type="button" class="neo-btn white" style="width: 100%;" onclick="document.getElementById('studioFileInput').click()">
-                  📁 选择参考图片
-                </button>
-                <div id="studioUploadLabel" class="form-hint" style="font-weight: 700; margin-top: 4px;">未选择图片（留空为文生图）</div>
-                <img id="studioInputPreview" style="display: none; max-width: 100%; margin-top: 8px; border: 2px solid #000;" />
-              </div>
+              <fieldset id="studioReferences" class="form-group studio-refs" aria-labelledby="studioRefTitle">
+                <div class="studio-refs-heading">
+                  <span class="form-label" id="studioRefTitle">参考图（选填）</span>
+                  <span id="studioUploadLabel" class="neo-badge cyan" role="status">0 张</span>
+                  <button type="button" id="studioClearRefs" hidden>清空全部</button>
+                </div>
+                <input type="file" id="studioFileInput" accept="image/*" multiple hidden />
+                <button type="button" class="neo-btn white" id="studioAddRefs" aria-describedby="studioRefHint">＋ 添加参考图</button>
+                <p id="studioRefHint" class="form-hint">可多选或分次添加，在提示词中用「图 1」「图 2」指定用途。</p>
+                <ol id="studioInputPreview" class="studio-ref-list" aria-label="参考图发送顺序"></ol>
+                <template id="studioRefTemplate">
+                  <li class="studio-ref">
+                    <img alt="" />
+                    <span class="studio-ref-number"></span>
+                    <div class="studio-ref-actions">
+                      <button type="button" data-action="earlier">←</button>
+                      <button type="button" data-action="later">→</button>
+                      <button type="button" data-action="remove">×</button>
+                    </div>
+                  </li>
+                </template>
+              </fieldset>
 
               <button class="neo-btn" id="studioGenBtn" style="width: 100%; font-size: 16px; padding: 14px;">
                 ⚡ 立即生成图片 (Ctrl+Enter)
@@ -225,9 +238,9 @@
                 <h3 style="font-weight: 900; margin: 0;">🖼️ 人设固定参考照片</h3>
                 <span class="neo-badge pink" id="personaRefBadge">0 张</span>
               </div>
-              <input type="file" id="personaFileInput" accept="image/*" style="display: none;" />
-              <button class="neo-btn cyan" style="padding: 5px 12px; font-size: 12px;" onclick="document.getElementById('personaFileInput').click()">
-                ➕ 上传参考照片
+              <input type="file" id="personaFileInput" accept="image/*" multiple hidden />
+              <button id="personaUploadBtn" class="neo-btn cyan" style="padding: 5px 12px; font-size: 12px;" onclick="document.getElementById('personaFileInput').click()">
+                ➕ 上传照片（可多选）
               </button>
             </div>
 
@@ -575,6 +588,6 @@
   </div>
 
   <!-- Bridge and App Script -->
-  <script src="./app.js?v=20261209-1"></script>
+  <script src="./app.js?v=20261223-1"></script>
 </body>
 </html>

@@ -1,4 +1,5 @@
 import pathlib
+import re
 import unittest
 
 
@@ -61,8 +62,10 @@ class GalleryFrontendRegressionTest(unittest.TestCase):
     def test_prompt_is_full_text_and_static_assets_share_version(self):
         self.assertIn("white-space: pre-wrap", self.style_source)
         self.assertIn("overflow-wrap: anywhere", self.style_source)
-        self.assertIn('./style.css?v=20261209-1', self.html_source)
-        self.assertIn('./app.js?v=20261209-1', self.html_source)
+        css = re.findall(r'\./style\.css\?v=(\d{8}-\d+)"', self.html_source)
+        js = re.findall(r'\./app\.js\?v=(\d{8}-\d+)"', self.html_source)
+        self.assertEqual(len(css), 1)
+        self.assertEqual(css, js)
 
     def test_detail_dialog_supports_keyboard_and_focus(self):
         self.assertIn('role="dialog"', self.html_source)

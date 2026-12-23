@@ -475,9 +475,107 @@ body {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  min-width: 0;
+}
+
+.studio-refs {
+  border: 0;
+  min-width: 0;
+}
+
+.studio-refs-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.studio-refs-heading .form-label { margin: 0; }
+#studioAddRefs { width: 100%; }
+#studioRefHint { margin-top: 9px; font-size: 12px; line-height: 1.5; }
+
+#studioClearRefs {
+  margin-left: auto;
+  padding: 4px 0;
+  color: var(--text-main);
+  border: 0;
+  background: none;
+  font-weight: 700;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.studio-ref-list {
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(88px, 100%), 1fr));
+  gap: 9px;
+  margin-top: 10px;
+  max-height: 282px;
+  padding: 0 4px 4px 0;
+  overflow-y: auto;
+}
+
+.studio-ref-list:empty { display: none; }
+
+.studio-ref {
+  position: relative;
+  border: 2px solid #000;
+  box-shadow: 2px 2px 0 #000;
+  background: var(--bg-primary);
+}
+
+.studio-ref img {
+  display: block;
+  object-fit: contain;
+  width: 100%;
+  height: 88px;
+}
+
+.studio-ref-number {
+  position: absolute;
+  top: 0;
+  left: 0;
+  background: var(--neo-yellow);
+  border: solid #000;
+  border-width: 0 2px 2px 0;
+  padding: 1px 5px;
+  font-size: 11px;
+  font-weight: 900;
+  color: #000;
+}
+
+.studio-ref-actions {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  border-top: 2px solid #000;
+}
+
+.studio-ref-actions button {
+  border: 0;
+  color: #000;
+  background: #fff;
+  height: 34px;
+  font-size: 18px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.studio-ref-actions button + button { border-left: 1px solid #000; }
+.studio-ref-actions button:enabled:hover { background: var(--neo-cyan); }
+.studio-ref-actions button[data-action="remove"]:enabled:hover { background: var(--neo-pink); }
+.studio-ref-actions button:focus-visible { outline: 3px solid var(--neo-blue); outline-offset: -3px; }
+.studio-ref-actions button:disabled { color: #aaa; background: #f3f3f3; cursor: default; }
+.studio-refs:disabled, #studioGenBtn:disabled, #personaUploadBtn:disabled { opacity: .65; }
+
+@media (max-width: 480px) {
+  .studio-ref-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .studio-ref-actions button { height: 40px; }
 }
 
 .studio-stage {
+  min-width: 0;
+  overflow-wrap: anywhere;
   border: var(--border-bold);
   background: var(--bg-secondary);
   box-shadow: var(--shadow-lg);

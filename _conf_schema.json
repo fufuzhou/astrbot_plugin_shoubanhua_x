@@ -87,7 +87,7 @@
     "base_url": {
         "description": "接口地址",
         "type": "string",
-        "hint": "非自定义模式只填写基础地址，例如 https://api.example.com 或 https://api.example.com/api，不需要填写 v1、v1beta 或具体接口路径；即使已填写也会自动忽略，并按所选接口模式重新补全。Gemini 官方模式可留空。custom_endpoint 模式必须填写完整请求路径。",
+        "hint": "通常只需填写基础地址，Gemini 官方模式可留空。custom_endpoint 必须填写完整请求路径。火山方舟北京直连可用 custom_endpoint 填 https://ark.cn-beijing.volces.com/api/v3/images/generations，或用 openai_image 填 https://ark.cn-beijing.volces.com/api/v3。",
         "default": ""
     },
     "api_keys": {

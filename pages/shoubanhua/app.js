@@ -86,6 +86,7 @@
     if (bridge && typeof bridge.apiPost === 'function') {
       try {
         const res = await bridge.apiPost(endpoint, body);
+        if (res?.status === 'error') throw new Error(res.message || '请求失败');
         return res?.data ?? res;
       } catch (err) {
         console.error(`[Bridge POST ${endpoint}]`, err);
@@ -98,6 +99,7 @@
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
     });
+    if (resp.status === 413) throw new Error('上传内容超过服务器限制，请减小图片尺寸或减少图片数量。');
     const json = await resp.json();
     if (json.status === 'error') throw new Error(json.message);
     return json.data ?? json;
@@ -111,6 +113,9 @@
     keys: [],
     quotas: { users: [], groups: [] },
     generating: false,
+    studioModel: '',
+    studioRefs: [],
+    readingRefs: false,
     galleryPage: 1,
     galleryTotalPages: 1,
   };
@@ -140,6 +145,8 @@
   async function loadOverview() {
     try {
       const data = await apiGet('status');
+      state.studioModel = data.current_model || '';
+      updateReferenceCount();
       document.getElementById('statTodayUsers').textContent = data.stats?.today_users || 0;
       document.getElementById('statTodayCalls').textContent = (data.stats?.today_user_calls || 0) + (data.stats?.today_group_calls || 0);
       document.getElementById('statTotalImages').textContent = data.storage?.file_count || 0;
@@ -601,6 +608,8 @@
       };
 
       await apiPost('config/save', payload);
+      state.studioModel = payload.config.model;
+      updateReferenceCount();
       showToast('🎉 配置与 Key 池已成功保存并热重载！');
       loadConfig();
     } catch (e) {
@@ -744,10 +753,13 @@
     ref_images: []
   };
 
-  async function loadPersona() {
+  async function loadPersona(photosOnly = false) {
     try {
       const res = await apiGet('persona/config');
       const data = res || {};
+      personaState.ref_images = data.ref_images || [];
+      renderPersonaPhotos();
+      if (photosOnly) return;
       
       document.getElementById('personaEnable').checked = data.enable_persona_mode !== false;
       document.getElementById('personaName').value = data.persona_name || '';
@@ -760,8 +772,6 @@
       const scenes = data.persona_scene_prompts;
       document.getElementById('personaScenes').value = Array.isArray(scenes) ? scenes.join('\n') : (scenes || '');
 
-      personaState.ref_images = data.ref_images || [];
-      renderPersonaPhotos();
     } catch (e) {
       showToast('加载人设配置失败: ' + e.message, 'error');
     }
@@ -851,30 +861,50 @@
     try {
       await apiPost('persona/delete_ref', { index: idx });
       showToast('人设参考照片已删除！');
-      loadPersona();
+      loadPersona(true);
     } catch (e) {
       showToast('删除失败: ' + e.message, 'error');
     }
   };
 
-  async function handlePersonaFileUpload(e) {
-    const file = e.target.files[0];
-    if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = async () => {
-      const b64 = reader.result;
-      try {
-        showToast('正在上传人设参考图...');
-        await apiPost('persona/upload_ref', { image_base64: b64 });
-        showToast('🎉 人设参考照片上传成功！');
-        loadPersona();
-      } catch (err) {
-        showToast('上传失败: ' + err.message, 'error');
+  function readReferenceFile(file) {
+    return new Promise((resolve, reject) => {
+      if (!file.size || (file.type && !file.type.startsWith('image/'))) {
+        reject(new Error(`请选择有效的图片文件（${file.name}）`));
+        return;
       }
-    };
-    reader.readAsDataURL(file);
-    e.target.value = '';
+      const reader = new FileReader();
+      reader.onerror = reader.onabort = () => reject(new Error(`无法读取 ${file.name}`));
+      reader.onload = () => resolve(reader.result);
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function handlePersonaFileUpload(e) {
+    const input = e.target;
+    const files = Array.from(input.files);
+    input.value = '';
+    if (!files.length || input.disabled) return;
+    const button = document.getElementById('personaUploadBtn');
+    const label = button.textContent;
+    input.disabled = button.disabled = true;
+    let saved = 0;
+    try {
+      // 人设照片逐张写入同一份索引，按选择顺序上传。
+      for (const file of files) {
+        button.textContent = `上传中 ${saved + 1}/${files.length}`;
+        const image = await readReferenceFile(file);
+        await apiPost('persona/upload_ref', { image_base64: image });
+        saved++;
+      }
+      showToast(`已保存 ${saved} 张人设参考照片`);
+    } catch (err) {
+      showToast(`已保存 ${saved} 张，第 ${saved + 1} 张上传失败，${err.message}`, 'error');
+    } finally {
+      if (saved) await loadPersona(true);
+      button.textContent = label;
+      input.disabled = button.disabled = false;
+    }
   }
 
   async function savePersonaConfig() {
@@ -943,23 +973,92 @@
   }
 
   // 6. Studio Generate
-  let uploadedImageB64 = "";
+  function studioReferenceLimit() {
+    const model = document.getElementById('studioModelInput').value.trim() || state.studioModel;
+    return model.startsWith('doubao-seedream-5-5-') ? 10 : null;
+  }
+
+  function updateReferenceCount() {
+    const count = state.studioRefs.length;
+    const limit = studioReferenceLimit();
+    document.getElementById('studioUploadLabel').textContent = limit ? `${count} / ${limit} 张` : `${count} 张`;
+    document.getElementById('studioClearRefs').hidden = !count;
+  }
+
+  function renderStudioReferences() {
+    const list = document.getElementById('studioInputPreview');
+    const template = document.getElementById('studioRefTemplate');
+    const refs = state.studioRefs;
+    list.replaceChildren();
+    refs.forEach(({ name, url }, index) => {
+      const card = template.content.firstElementChild.cloneNode(true);
+      const label = `图 ${index + 1}`;
+      const image = card.querySelector('img');
+      image.src = url;
+      image.alt = image.title = name;
+      card.querySelector('.studio-ref-number').textContent = label;
+      const actions = { earlier: '前移', later: '后移', remove: '移除' };
+      card.querySelectorAll('button').forEach(button => {
+        const action = button.dataset.action;
+        button.title = actions[action] + label;
+        button.setAttribute('aria-label', button.title);
+        button.disabled = (action === 'earlier' && index === 0) ||
+                          (action === 'later' && index === refs.length - 1);
+        button.addEventListener('click', () => {
+          const [ref] = refs.splice(index, 1);
+          const next = index + (action === 'earlier' ? -1 : 1);
+          if (action !== 'remove') refs.splice(next, 0, ref);
+          renderStudioReferences();
+          const pos = action === 'remove' ? Math.min(index, refs.length - 1) : next;
+          const target = list.children[pos];
+          const focus = target?.querySelector(`[data-action="${action}"]:enabled`) ||
+                        target?.querySelector('button:enabled') || document.getElementById('studioAddRefs');
+          focus.focus();
+        });
+      });
+      list.appendChild(card);
+    });
+    updateReferenceCount();
+  }
+
+  function setStudioBusy() {
+    const busy = state.generating || state.readingRefs;
+    document.getElementById('studioReferences').disabled = busy;
+    document.getElementById('studioGenBtn').disabled = busy;
+  }
 
   async function handleImageUpload(e) {
-    const file = e.target.files[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = function(evt) {
-      uploadedImageB64 = evt.target.result;
-      document.getElementById('studioInputPreview').src = uploadedImageB64;
-      document.getElementById('studioInputPreview').style.display = 'block';
-      document.getElementById('studioUploadLabel').textContent = `已选: ${file.name}`;
-    };
-    reader.readAsDataURL(file);
+    const files = Array.from(e.target.files);
+    e.target.value = '';
+    if (!files.length || state.readingRefs || state.generating) return;
+    const limit = studioReferenceLimit();
+    if (limit && state.studioRefs.length + files.length > limit) {
+      showToast(`Seedream 5.5 最多支持 ${limit} 张参考图，本次选择未添加。`, 'error');
+      return;
+    }
+    state.readingRefs = true;
+    setStudioBusy();
+    document.getElementById('studioUploadLabel').textContent = '读取中…';
+    try {
+      // Promise.all 按输入顺序返回，文件读取速度不会影响图号。
+      const refs = await Promise.all(files.map(async file => ({
+        name: file.name, url: await readReferenceFile(file)
+      })));
+      state.studioRefs.push(...refs);
+      renderStudioReferences();
+      const list = document.getElementById('studioInputPreview');
+      list.scrollTop = list.scrollHeight;
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      state.readingRefs = false;
+      updateReferenceCount();
+      setStudioBusy();
+    }
   }
 
   async function runStudioGenerate() {
-    if (state.generating) return;
+    if (state.generating || state.readingRefs) return;
     const prompt = document.getElementById('studioPrompt').value.trim();
     const preset = document.getElementById('studioPresetSelect').value;
     const customModel = document.getElementById('studioModelInput').value.trim();
@@ -969,9 +1068,14 @@
       return;
     }
 
+    const limit = studioReferenceLimit();
+    if (limit && state.studioRefs.length > limit) {
+      showToast(`Seedream 5.5 最多支持 ${limit} 张参考图，请移除多余图片。`, 'error');
+      return;
+    }
     state.generating = true;
+    setStudioBusy();
     const genBtn = document.getElementById('studioGenBtn');
-    genBtn.disabled = true;
     genBtn.innerHTML = '⚡ 正在生成中...';
     document.getElementById('stageLoading').style.display = 'flex';
     document.getElementById('stageEmpty').style.display = 'none';
@@ -982,21 +1086,20 @@
         prompt,
         preset,
         model: customModel,
-        image_base64: uploadedImageB64
+        images_base64: state.studioRefs.map(ref => ref.url)
       });
 
-      if (res && res.image) {
-        document.getElementById('stageResultImg').src = res.image;
-        document.getElementById('stageResultMeta').textContent = `模型: ${res.model} | 耗时: ${res.elapsed}s | 预设: ${res.preset || '自定义'}`;
-        document.getElementById('stageResult').style.display = 'block';
-        showToast(`生图完成！耗时 ${res.elapsed}s`);
-      }
+      if (!res?.image) throw new Error(res?.message || '未收到图片');
+      document.getElementById('stageResultImg').src = res.image;
+      document.getElementById('stageResultMeta').textContent = `模型 ${res.model} | 参考图 ${res.reference_count ?? state.studioRefs.length} 张 | 耗时 ${res.elapsed}s | 预设 ${res.preset || '自定义'}`;
+      document.getElementById('stageResult').style.display = 'block';
+      showToast(`生图完成！耗时 ${res.elapsed}s`);
     } catch (e) {
       showToast('生图失败: ' + e.message, 'error');
       document.getElementById('stageEmpty').style.display = 'flex';
     } finally {
       state.generating = false;
-      genBtn.disabled = false;
+      setStudioBusy();
       genBtn.innerHTML = '⚡ 立即生成图片 (Ctrl+Enter)';
       document.getElementById('stageLoading').style.display = 'none';
     }
@@ -1128,6 +1231,13 @@
     });
 
     // Studio Events
+    document.getElementById('studioAddRefs').addEventListener('click', () => document.getElementById('studioFileInput').click());
+    document.getElementById('studioClearRefs').addEventListener('click', () => {
+      state.studioRefs.length = 0;
+      renderStudioReferences();
+      document.getElementById('studioAddRefs').focus();
+    });
+    document.getElementById('studioModelInput').addEventListener('input', updateReferenceCount);
     document.getElementById('studioFileInput')?.addEventListener('change', handleImageUpload);
     document.getElementById('studioGenBtn')?.addEventListener('click', runStudioGenerate);
     document.addEventListener('keydown', (e) => {

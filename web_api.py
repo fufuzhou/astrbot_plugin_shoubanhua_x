@@ -7,13 +7,43 @@ import json
 import time
 import base64
 import asyncio
+import io
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from PIL import Image as PILImage
 from quart import jsonify, request, send_file
 from astrbot import logger
 
 PLUGIN_NAME = "astrbot_plugin_shoubanhua"
 WEBUI_LOG_PREFIX = "[Shoubanhua-WebUI]"
+
+
+def _decode_reference_images(data: Dict) -> List[bytes]:
+    """按工作台的预览顺序解析整组图片，同时兼容旧版单图请求。"""
+    encoded = data.get("images_base64", [])
+    if not isinstance(encoded, list):
+        raise ValueError("images_base64 必须是图片数组")
+    if not encoded and data.get("image_base64"):
+        encoded = [data["image_base64"]]
+
+    images = []
+    for index, entry in enumerate(encoded, start=1):
+        if not isinstance(entry, str) or not entry.strip():
+            raise ValueError(f"第 {index} 张参考图缺少图片数据")
+        try:
+            value = entry.strip()
+            if value.startswith("data:"):
+                header, value = value.split(",", 1)
+                if not header.startswith("data:image/") or not header.endswith(";base64"):
+                    raise ValueError("无效的图片数据格式")
+            raw = base64.b64decode(value, validate=True)
+            with PILImage.open(io.BytesIO(raw)) as image:
+                image.verify()
+        except (ValueError, OSError, SyntaxError, PILImage.DecompressionBombError) as exc:
+            raise ValueError(f"第 {index} 张参考图无法读取，请检查格式或重新选择") from exc
+        images.append(raw)
+    return images
+
 
 class WebApiHandler:
     def __init__(self, plugin: Any):
@@ -96,7 +126,7 @@ class WebApiHandler:
         return jsonify({
             "status": "ok",
             "data": {
-                "version": "3.1.2",
+                "version": "3.1.5",
                 "plugin_name": "astrbot_plugin_shoubanhua",
                 "display_name": "手办化x",
                 "interface_mode": current_mode,
@@ -437,10 +467,11 @@ class WebApiHandler:
     async def handle_generate_image(self):
         """WebUI 在线文生图 / 图生图调试接口"""
         data = await request.get_json(silent=True) or {}
+        if not isinstance(data, dict):
+            return jsonify({"status": "error", "message": "请求内容应为 JSON 对象"}), 400
         prompt = str(data.get("prompt", "")).strip()
         preset = str(data.get("preset", "")).strip()
         custom_model = str(data.get("model", "")).strip()
-        input_image_b64 = data.get("image_base64", "")
 
         if not prompt and not preset:
             return jsonify({"status": "error", "message": "提示词和预设不能同时为空"}), 400
@@ -449,15 +480,12 @@ class WebApiHandler:
         full_text = f"{preset} {prompt}".strip() if preset else prompt
         final_prompt, preset_name, extra_rules = self.plugin._process_prompt_and_preset(full_text)
 
-        images = []
-        if input_image_b64:
-            try:
-                if "," in input_image_b64:
-                    input_image_b64 = input_image_b64.split(",", 1)[1]
-                images.append(base64.b64decode(input_image_b64))
-            except Exception as e:
-                return jsonify({"status": "error", "message": f"解码输入图片失败: {e}"}), 400
-        elif preset_name != "自定义" and self.plugin.conf.get("enable_preset_ref_images", True):
+        try:
+            images = await asyncio.to_thread(_decode_reference_images, data)
+        except ValueError as exc:
+            return jsonify({"status": "error", "message": str(exc)}), 400
+
+        if not images and preset_name != "自定义" and self.plugin.conf.get("enable_preset_ref_images", True):
             ref_images = await self.plugin._load_preset_ref_images(preset_name)
             if ref_images:
                 images = ref_images
@@ -487,6 +515,7 @@ class WebApiHandler:
                     "status": "ok",
                     "data": {
                         "image": img_b64,
+                        "reference_count": len(images),
                         "model": model,
                         "elapsed": elapsed,
                         "prompt": final_prompt,
@@ -707,17 +736,19 @@ class WebApiHandler:
         return jsonify({"status": "ok", "message": "人设配置已保存并热生效！"})
 
     async def handle_upload_persona_ref(self):
-        """上传单张或多张人设参考图 (Base64)"""
+        """工作台按选择顺序逐张提交人设参考图。"""
         data = await request.get_json(silent=True) or {}
         image_base64 = data.get("image_base64", "")
         if not image_base64:
             return jsonify({"status": "error", "message": "未提供图片数据"}), 400
 
         try:
-            # 清理 data URL 前缀
-            if "," in image_base64:
-                image_base64 = image_base64.split(",", 1)[1]
-            img_bytes = base64.b64decode(image_base64)
+            images = await asyncio.to_thread(_decode_reference_images, {"image_base64": image_base64})
+        except ValueError as exc:
+            return jsonify({"status": "error", "message": str(exc)}), 400
+
+        try:
+            img_bytes = images[0]
             saved_name = await self.data_mgr.save_preset_ref_image("_persona_", img_bytes)
             if not saved_name:
                 return jsonify({"status": "error", "message": "保存人设参考图失败"}), 500
