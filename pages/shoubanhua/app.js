@@ -114,6 +114,7 @@
     quotas: { users: [], groups: [] },
     generating: false,
     studioModel: '',
+    openaiReferenceLimit: null,
     studioRefs: [],
     readingRefs: false,
     galleryPage: 1,
@@ -146,6 +147,7 @@
     try {
       const data = await apiGet('status');
       state.studioModel = data.current_model || '';
+      state.openaiReferenceLimit = data.openai_reference_limit || null;
       updateReferenceCount();
       document.getElementById('statTodayUsers').textContent = data.stats?.today_users || 0;
       document.getElementById('statTodayCalls').textContent = (data.stats?.today_user_calls || 0) + (data.stats?.today_group_calls || 0);
@@ -607,8 +609,9 @@
         }
       };
 
-      await apiPost('config/save', payload);
+      const saved = await apiPost('config/save', payload);
       state.studioModel = payload.config.model;
+      state.openaiReferenceLimit = saved?.openai_reference_limit || null;
       updateReferenceCount();
       showToast('🎉 配置与 Key 池已成功保存并热重载！');
       loadConfig();
@@ -662,7 +665,7 @@
           <div class="form-group">
             <label class="form-label">接口模式</label>
             <select class="form-select provider-mode" data-idx="${idx}">
-              <option value="openai_image" ${p.interface_mode === 'openai_image' ? 'selected' : ''}>openai_image (DALL-E 格式)</option>
+              <option value="openai_image" ${p.interface_mode === 'openai_image' ? 'selected' : ''}>openai_image (OpenAI 官方 / 火山方舟 / 中转)</option>
               <option value="openai_image_multipart" ${p.interface_mode === 'openai_image_multipart' ? 'selected' : ''}>openai_image_multipart (图生图上传单张参考图)</option>
               <option value="openai_chat" ${p.interface_mode === 'openai_chat' ? 'selected' : ''}>openai_chat (Chat 生图)</option>
               <option value="gemini_official" ${p.interface_mode === 'gemini_official' ? 'selected' : ''}>gemini_official (Google Gemini 原生)</option>
@@ -974,6 +977,7 @@
 
   // 6. Studio Generate
   function studioReferenceLimit() {
+    if (state.openaiReferenceLimit) return state.openaiReferenceLimit;
     const model = document.getElementById('studioModelInput').value.trim() || state.studioModel;
     return model.startsWith('doubao-seedream-5-5-') ? 10 : null;
   }
@@ -1033,7 +1037,7 @@
     if (!files.length || state.readingRefs || state.generating) return;
     const limit = studioReferenceLimit();
     if (limit && state.studioRefs.length + files.length > limit) {
-      showToast(`Seedream 5.5 最多支持 ${limit} 张参考图，本次选择未添加。`, 'error');
+      showToast(`${state.openaiReferenceLimit ? 'OpenAI 官方接口' : 'Seedream 5.5'} 最多支持 ${limit} 张参考图，本次选择未添加。`, 'error');
       return;
     }
     state.readingRefs = true;
@@ -1070,7 +1074,7 @@
 
     const limit = studioReferenceLimit();
     if (limit && state.studioRefs.length > limit) {
-      showToast(`Seedream 5.5 最多支持 ${limit} 张参考图，请移除多余图片。`, 'error');
+      showToast(`${state.openaiReferenceLimit ? 'OpenAI 官方接口' : 'Seedream 5.5'} 最多支持 ${limit} 张参考图，请移除多余图片。`, 'error');
       return;
     }
     state.generating = true;

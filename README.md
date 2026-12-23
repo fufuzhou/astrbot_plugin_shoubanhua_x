@@ -89,7 +89,7 @@ https://github.com/fufuzhou/astrbot_plugin_shoubanhua_x
 | 配置项 | 类型 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `interface_mode` | string | `openai_image` | 接口模式 (`openai_image` / `openai_image_multipart` / `openai_chat` / `gemini_official` / `custom_endpoint`) |
-| `base_url` | string | - | 中转 API 接口地址 |
+| `base_url` | string | - | 官方接口或中转站的基础地址 |
 | `api_keys` | string | - | API Key 池（每行一个） |
 | `model` | string | `gpt-image-2` | 默认生图模型 |
 | `text_to_image_model` | string | - | 文生图专用模型（留空继承默认模型） |
@@ -97,6 +97,21 @@ https://github.com/fufuzhou/astrbot_plugin_shoubanhua_x
 | `image_cleanup_ratio` | float | `0.5` | 超限自动清理比例 (0.1 ~ 0.9) |
 | `provider_failover_threshold` | int | `1` | 供应商失败重试与故障转移阈值 (1 ~ 3次) |
 | `backup_providers` | list | `[]` | 备用供应商列表 |
+
+### OpenAI 官方多图参考
+
+在「插件配置」中设置主供应商，或在「供应商与故障转移」中添加备用供应商。
+
+| 配置项 | 填写内容 |
+| --- | --- |
+| 接口模式 | `openai_image` |
+| 基础地址 | `https://api.openai.com` 或 `https://api.openai.com/v1` |
+| 模型 | 账号可用的图片模型，例如 `gpt-image-2.6-flare` |
+| API Key | OpenAI 项目密钥，每行一个，不加 `Bearer` 前缀 |
+
+在工作台添加参考图并调整顺序，提示词可以写「保留图 1 的人物，换上图 2 的衣服，背景用图 3 的街道」。插件按编号把最多 16 张图片放进同一个 `images` 数组，提交给 [OpenAI 图片编辑接口](https://developers.openai.com/api/reference/resources/images/methods/edit)。没有参考图时调用 `/v1/images/generations`。
+
+如果主供应商是火山方舟，备用供应商是 OpenAI，请在备用配置中单独填写 OpenAI 的模型和密钥。切换时插件按当前供应商的地址选择请求格式。中转站沿用原有传参方式。仅接受单文件上传的服务仍可使用 `openai_image_multipart`。
 
 ### 火山方舟 Seedream 5.5 多图参考
 

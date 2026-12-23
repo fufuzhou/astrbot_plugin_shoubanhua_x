@@ -126,11 +126,12 @@ class WebApiHandler:
         return jsonify({
             "status": "ok",
             "data": {
-                "version": "3.1.5",
+                "version": "3.1.6",
                 "plugin_name": "astrbot_plugin_shoubanhua",
                 "display_name": "手办化x",
                 "interface_mode": current_mode,
                 "current_model": current_model,
+                "openai_reference_limit": getattr(self.plugin.api_mgr, "openai_reference_limit", None),
                 "text_to_image_model": t2i_model,
                 "base_url": base_url,
                 "today": today_str,
@@ -192,7 +193,14 @@ class WebApiHandler:
         if hasattr(self.data_mgr, "reload_prompts"):
             self.data_mgr.reload_prompts()
 
-        return jsonify({"status": "ok", "message": f"成功保存 {len(changed_keys)} 项配置", "data": {"saved_keys": changed_keys}})
+        return jsonify({
+            "status": "ok",
+            "message": f"成功保存 {len(changed_keys)} 项配置",
+            "data": {
+                "saved_keys": changed_keys,
+                "openai_reference_limit": getattr(self.plugin.api_mgr, "openai_reference_limit", None),
+            },
+        })
 
     async def handle_get_presets(self):
         """获取所有预设（内置与自定义）及相关提示词"""

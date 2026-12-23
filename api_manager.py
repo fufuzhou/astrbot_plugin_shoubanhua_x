@@ -15,6 +15,8 @@ from .utils import normalize_api_root
 
 
 class ApiManager:
+    OPENAI_MAX_REFERENCE_IMAGES = 16
+
     def __init__(self, config: dict):
         self.config = config
         self.key_lock = asyncio.Lock()
@@ -640,8 +642,28 @@ class ApiManager:
             payload["image"] = refs[0] if len(refs) == 1 else refs
         return payload
 
+    @staticmethod
+    def is_official_openai_image(interface_mode: str, base_url: str) -> bool:
+        """按当前供应商实际使用的 HTTPS 根地址识别官方接口，不依赖模型名称。"""
+        if interface_mode != "openai_image":
+            return False
+        try:
+            root = normalize_api_root(base_url).lower()
+        except ValueError:
+            # 保存了格式错误的地址时，工作台仍应能正常加载和修改配置。
+            return False
+        return root in {"https://api.openai.com", "https://api.openai.com:443"}
+
+    @property
+    def openai_reference_limit(self) -> int | None:
+        """工作台按主供应商显示上限，故障转移时再检查实际供应商。"""
+        mode = self._get_interface_mode()
+        if self.is_official_openai_image(mode, self._get_base_url(mode)):
+            return self.OPENAI_MAX_REFERENCE_IMAGES
+        return None
+
     def _build_openai_image_payload(self, images: List[bytes], prompt: str, model: str,
-                                    generation_params: Dict) -> Dict:
+                                    generation_params: Dict, *, official: bool = False) -> Dict:
         res_set = generation_params["resolution"]
         final_prompt = f"(Masterpiece, Best Quality, {res_set} Resolution), {prompt}" if res_set != "1K" else prompt
 
@@ -655,6 +677,16 @@ class ApiManager:
         quality_val = generation_params.get("quality") or self.config.get("image_quality", "auto")
         if quality_val and quality_val != "auto":
             payload["quality"] = quality_val
+
+        if official:
+            # /v1/images/edits 的 JSON 格式。单图也使用数组，图号与传入顺序一致。
+            if images:
+                payload["images"] = [
+                    {"image_url": f"data:{self.get_mime_type(img)};base64,{base64.b64encode(img).decode('ascii')}"}
+                    for img in images
+                ]
+            return payload
+
         if not str(model).lower().startswith("gpt-image"):
             payload["response_format"] = "b64_json"
 
@@ -687,7 +719,8 @@ class ApiManager:
                                model: str, key: str, base_url: str, proxy: str = None,
                                generation_params: Dict = None,
                                exact_endpoint: bool = False,
-                               single_image_multipart: bool = False) -> bytes | str:
+                               single_image_multipart: bool = False,
+                               *, official_openai: bool = False) -> bytes | str:
         """调用 Images API 生成或编辑图片。"""
         if single_image_multipart and images:
             if len(images) != 1:
@@ -700,6 +733,9 @@ class ApiManager:
             )
 
         has_input_image = bool(images)
+        if official_openai and len(images) > self.OPENAI_MAX_REFERENCE_IMAGES:
+            return f"OpenAI 官方接口最多支持 {self.OPENAI_MAX_REFERENCE_IMAGES} 张参考图，本次收到 {len(images)} 张。"
+
         ark_url = None if single_image_multipart else self._ark_image_endpoint(base_url, exact_endpoint)
         if ark_url:
             if model.startswith("doubao-seedream-5-5-") and len(images) > 10:
@@ -709,7 +745,10 @@ class ApiManager:
             candidate_urls = [base_url.rstrip("/")] if exact_endpoint else self._build_candidate_generic_image_urls(
                 base_url, has_input_image=has_input_image
             )
-            logger.info(f"Fallback to Images API, candidate urls: {candidate_urls}")
+            if official_openai:
+                logger.info(f"OpenAI 官方图片请求 | 模型={model} | 参考图数量={len(images)}")
+            else:
+                logger.info(f"Fallback to Images API, candidate urls: {candidate_urls}")
 
         headers = {
             "Content-Type": "application/json",
@@ -724,7 +763,9 @@ class ApiManager:
             payload = self._build_ark_image_payload(images, prompt, model, generation_params)
             logger.info(f"火山方舟请求 | 模型={model} | 参考图数量={len(images)} | 尺寸={payload['size']}")
         else:
-            payload = self._build_openai_image_payload(images, prompt, model, generation_params)
+            payload = self._build_openai_image_payload(
+                images, prompt, model, generation_params, official=official_openai
+            )
 
         try:
             timeout_val = self.config.get("timeout", 120)
@@ -754,6 +795,10 @@ class ApiManager:
                         if ark_url:
                             # 方舟只接受 JSON，不降级为文件上传或编辑接口。
                             return f"火山方舟 API 错误 {resp.status}: {err_msg[:300]}"
+
+                        if official_openai:
+                            # 官方支持 JSON，失败时保留原始错误，不重发中转站专用表单。
+                            return f"OpenAI Images API 错误 {resp.status}: {err_msg[:300]}"
 
                         if has_input_image and self._is_images_edits_unsupported_error(err_msg):
                             if idx < len(candidate_urls) - 1:
@@ -1115,6 +1160,7 @@ class ApiManager:
                 generation_params=generation_params,
                 exact_endpoint=(interface_mode == "custom_endpoint"),
                 single_image_multipart=(interface_mode == "openai_image_multipart"),
+                official_openai=self.is_official_openai_image(interface_mode, base),
             )
 
         if interface_mode == "openai_chat" and self.config.get("generic_prefer_images_api", False):
@@ -1429,6 +1475,7 @@ class ApiManager:
                 generation_params=generation_params,
                 exact_endpoint=(interface_mode == "custom_endpoint"),
                 single_image_multipart=(interface_mode == "openai_image_multipart"),
+                official_openai=self.is_official_openai_image(interface_mode, base),
             )
 
         # 对于明确使用 Generic 图片接口的站点，可配置为优先直连 Images API
