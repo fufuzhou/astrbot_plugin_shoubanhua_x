@@ -396,7 +396,7 @@
     "enable_llm_tool": {
         "description": "【LLM】启用LLM工具调用",
         "type": "bool",
-        "hint": "是否允许LLM通过工具调用触发图片生成",
+        "hint": "允许对话模型调用绘图工具。修改 QQ 头像可直接说“给我的头像戴帽子”，如有人格工具白名单，请允许 shoubanhua_avatar_edit。",
         "default": true
     },
     "llm_show_progress": {

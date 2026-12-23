@@ -14,6 +14,7 @@ from astrbot.core.platform.astr_message_event import AstrMessageEvent
 # 导入模块
 from .data_manager import DataManager
 from .image_manager import ImageManager
+from .avatar import AvatarError, AvatarRequest, is_drawing_request, resolve_avatars
 from .api_manager import ApiManager
 from .context_manager import ContextManager, LLMTaskAnalyzer
 from .utils import extract_image_urls_from_text, norm_id, normalize_model_list
@@ -104,7 +105,7 @@ _CLOTHING_KEYWORDS = [
     "astrbot_plugin_shoubanhua",
     "shskjw",
     "支持第三方所有OpenAI绘图格式和原生Google Gemini 终极缝合怪，文生图/图生图插件，支持LLM智能判断",
-    "3.1.6",
+    "3.1.7",
     "https://github.com/fufuzhou/astrbot_plugin_shoubanhua_x",
 )
 class ShoubanhuaPlugin(Star):
@@ -903,7 +904,7 @@ class ShoubanhuaPlugin(Star):
 
         auto_detect_status = "已启用" if self._llm_auto_detect else "未启用"
         logger.info(
-            f"手办化 插件已加载 v3.1.6 | LLM智能判断: {auto_detect_status} | 上下文轮数: {self._context_rounds}")
+            f"手办化 插件已加载 v3.1.7 | LLM智能判断: {auto_detect_status} | 上下文轮数: {self._context_rounds}")
 
     def is_admin(self, event: AstrMessageEvent) -> bool:
         sender_id = norm_id(event.get_sender_id())
@@ -2897,10 +2898,53 @@ class ShoubanhuaPlugin(Star):
             logger.debug(f"FigurinePro: 用户 {uid} 被识别为普通用户")
             return "【用户身份】普通用户。请按照你的正常人设和性格来回复；如果启用了叛逆模式，可以自然地带一点傲娇、调侃或小脾气，但不要像流程化应答。"
 
+    @filter.on_llm_request()
+    async def hint_avatar_tool(self, event: AstrMessageEvent, req):
+        """仅为当前人格已允许的头像工具提供提示，不自动发图或改变唤醒规则。"""
+        if not self._get_conf_bool("enable_llm_tool", True) or not is_drawing_request(event.message_str):
+            return
+        tools = getattr(req, "func_tool", None)
+        lookup = getattr(tools, "get_tool", None)
+        tool = lookup("shoubanhua_avatar_edit") if callable(lookup) else None
+        if not tool or not getattr(tool, "active", True):
+            return
+        avatars = resolve_avatars(event, self._get_bot_id(event))
+        if not avatars or (not avatars.explicit and self._persona_mode
+                           and self._looks_like_persona_photo_request(event.message_str)):
+            return
+        hint = (
+            "用户明确要求修改现有 QQ 头像或用 @ 群友的形象绘图时，优先调用 shoubanhua_avatar_edit。"
+            "插件从本条消息读取头像，无需用户另传图片。仅询问或闲聊时不要绘图。"
+        )
+        original = getattr(req, "system_prompt", "") or ""
+        if hint not in original:
+            req.system_prompt = original + "\n" + hint
+
+    @filter.llm_tool(name="shoubanhua_avatar_edit")
+    async def avatar_edit_tool(self, event: AstrMessageEvent, prompt: str, count: int = 1):
+        """修改 QQ 头像或用群友头像绘图。用户只说“给我的头像戴帽子”也可调用，无需 @ 自己或上传图片。
+
+        “我的头像”取发送者，“你的头像”取机器人，“他的头像”取被回复者，@群友取对应头像。
+        支持“把我和 @群友 画在一起”及多人同框。头像按提及顺序自动读取，插件会报告下载结果。
+        仅在明确要求绘图时调用。新设计头像用 shoubanhua_draw_image，机器人自拍用 shoubanhua_persona_photo。
+
+        Args:
+            prompt(string): 描述改动、动作和场景，保留用户指定的预设名。按参考图顺序指代角色，不猜长相或填写 QQ 号。
+            count(int): 要生成的版本数，默认为 1。多位角色同框仍为 1 张。
+        """
+        return await self._edit_image(
+            event, prompt, count=count, task_types="auto", merge_multiple_images=True,
+            avatars=resolve_avatars(event, self._get_bot_id(event)), require_avatar=True,
+        )
+
+    def _avatar_failure(self, reason: str) -> str:
+        # 保留具体失败原因，避免通用错误文案引导模型把头像下载错误说成权限问题。
+        return f"[TOOL_FAILED] {reason} 本次未生成图片。请如实告知用户原因，不要改用历史图片或重试其他绘图工具。"
+
     @filter.llm_tool(name="shoubanhua_draw_image")
     async def text_to_image_tool(self, event: AstrMessageEvent, prompt: str, count: int = 1,
                                  aspect_ratio: str = "auto", resolution: str = "auto"):
-        '''根据文本描述生成图片（文生图）。
+        '''根据文本描述生成图片（文生图）。需要现有 QQ 头像时优先用 shoubanhua_avatar_edit，无需用户上传图片。
 
         【排他性条件（极度重要！）】
         - 如果用户是向你要**你自己的 / Bot本人 / 人设角色**的照片、自拍、写真、露脸、外貌、穿搭、换装、cos、动作展示、与上图合影或同框，【严禁】调用此工具！必须使用 shoubanhua_persona_photo 工具！
@@ -2940,8 +2984,11 @@ class ShoubanhuaPlugin(Star):
             return self._finalize_llm_tool_result(
                 "[TOOL_UNAVAILABLE] 当前功能暂时不可用。请用自己平时的语气告诉用户现在不方便，别提功能禁用、指令模式等词汇，要自然。")
 
+        bot_id = self._get_bot_id(event)
+        avatars = resolve_avatars(event, bot_id)
         persona_request_text = " ".join([str(getattr(event, "message_str", "") or ""), str(prompt or "")])
-        if self._persona_mode and self._looks_like_persona_photo_request(persona_request_text):
+        if (self._persona_mode and not (avatars and avatars.explicit)
+                and self._looks_like_persona_photo_request(persona_request_text)):
             logger.info("shoubanhua_draw_image 命中人设请求兜底分流，改用 shoubanhua_persona_photo")
             inferred_count = self._infer_requested_count_from_text(persona_request_text, default=1, multi_default=3)
             return await self.persona_photo_tool(
@@ -2951,21 +2998,14 @@ class ShoubanhuaPlugin(Star):
                 count=inferred_count,
             )
 
-        # 检查是否包含图片或 @用户头像（防止 LLM 将改图/参考头像误判为纯文生图）
-        bot_id = self._get_bot_id(event)
+        # 头像只在改图流程中下载一次。已读取的普通图片也可直接复用。
+        if avatars:
+            return await self._edit_image(event, prompt, count=count, avatars=avatars, merge_multiple_images=True)
         ref_images = await self.img_mgr.extract_images_from_event(
-            event, ignore_id=bot_id, context=self.context, include_at_avatar=True
+            event, ignore_id=bot_id, context=self.context, include_at_avatar=False
         )
         if ref_images:
-            logger.info(f"shoubanhua_draw_image 检测到事件包含 {len(ref_images)} 张参考图/头像，自动转流为 shoubanhua_edit_image")
-            return await self.image_edit_tool(
-                event=event,
-                prompt=prompt,
-                use_message_images=True,
-                task_types="edit",
-                count=count,
-                merge_multiple_images=True,
-            )
+            return await self._edit_image(event, prompt, count=count, images=ref_images, merge_multiple_images=True)
 
         # 0.1 检查图片生成冷却时间
         uid = norm_id(event.get_sender_id())
@@ -3067,11 +3107,11 @@ class ShoubanhuaPlugin(Star):
     @filter.llm_tool(name="shoubanhua_edit_image")
     async def image_edit_tool(self, event: AstrMessageEvent, prompt: str, use_message_images: bool = True,
                               task_types: str = "edit", count: int = 1, merge_multiple_images: bool = False):
-        '''编辑用户发送的图片或引用的图片（图生图）。仅在用户明确要求对图片进行处理时才调用。
+        '''编辑发送或引用的图片（图生图）。修改 QQ 头像优先用 shoubanhua_avatar_edit，也可直接调用本工具。
 
         调用前请判断：
         1. 用户是否明确要求处理/编辑/转换图片？
-        2. 用户是否发送了图片或引用了包含图片的消息？
+        2. 用户是否发送或引用图片、指定头像或 @ 了群友？“我的头像”可直接读取，无需上传。
         3. 请求是否具体且合理？
 
         如果用户只是发送图片但没有明确要求处理，或者只是闲聊，请不要调用此工具。
@@ -3106,13 +3146,26 @@ class ShoubanhuaPlugin(Star):
             count(int): 生成不同版本的数量，默认1张，最大10张。当用户未指定时严禁使用过大数字。
             merge_multiple_images(boolean): 如果有多张图片，是否合并为同一请求（默认为False即分别处理）。
         '''
+        return await self._edit_image(
+            event, prompt, use_message_images, task_types, count, merge_multiple_images,
+            avatars=resolve_avatars(event, self._get_bot_id(event)),
+        )
+
+    async def _edit_image(self, event: AstrMessageEvent, prompt: str, use_message_images: bool = True,
+                          task_types: str = "edit", count: int = 1, merge_multiple_images: bool = False,
+                          *, avatars: AvatarRequest | None = None, require_avatar: bool = False,
+                          images: List[bytes] | None = None):
+        """共用改图流程，沿用工具开关、冷却时间、配额、预设、画廊和多供应商规则。"""
         # 0. 检查 LLM 工具开关
         if not self._get_conf_bool("enable_llm_tool", True):
             return self._finalize_llm_tool_result(
                 "[TOOL_UNAVAILABLE] 当前功能暂时不可用。请用自己平时的语气告诉用户现在不方便，别提功能禁用、指令模式等词汇，要自然。")
 
         persona_request_text = " ".join([str(getattr(event, "message_str", "") or ""), str(prompt or "")])
-        if self._persona_mode and self._looks_like_persona_photo_request(persona_request_text):
+        if require_avatar and not avatars:
+            return self._avatar_failure("没有确定头像主人，请说“我的头像”“你的头像”，或 @ 群友、回复对方并说“他的头像”。")
+        if (self._persona_mode and not require_avatar and not (avatars and avatars.explicit)
+                and self._looks_like_persona_photo_request(persona_request_text)):
             logger.info("shoubanhua_edit_image 命中人设请求兜底分流，改用 shoubanhua_persona_photo")
             inferred_count = self._infer_requested_count_from_text(persona_request_text, default=1, multi_default=3)
             return await self.persona_photo_tool(
@@ -3163,14 +3216,27 @@ class ShoubanhuaPlugin(Star):
         if has_multi_ref_intent:
             merge_multiple_images = True
 
-        # 3. 提取图片。当前消息没有图时，自动回溯用户/机器人最近图片上下文。
-        images = await self._resolve_contextual_image_inputs(
-            event,
-            prompt=prompt,
-            merge_multiple_images=merge_multiple_images,
-            include_current=use_message_images,
-            allow_context_fallback=True,
-        )
+        if avatars:
+            # 即使对话模型设置了 use_message_images=false，也要使用本次明确指定的头像。
+            try:
+                images = await self.img_mgr.extract_images_from_event(
+                    event, context=self.context, avatar_request=avatars,
+                )
+            except AvatarError as exc:
+                return self._avatar_failure(str(exc))
+            merge_multiple_images = not any(
+                word in str(getattr(event, "message_str", "") or "")
+                for word in ("分别处理", "分别画", "各自生成", "逐张", "每张都", "单独处理", "分别改")
+            )
+        elif images is None:
+            images = await self._resolve_contextual_image_inputs(
+                event, prompt=prompt, merge_multiple_images=merge_multiple_images,
+                include_current=use_message_images, allow_context_fallback=True,
+            )
+        elif images:
+            await self._remember_session_image_context(
+                event.unified_msg_origin, image_bytes_list=images, source="user_current"
+            )
 
         if not images:
             # 不要重复发送错误消息，只返回给 LLM
@@ -3403,7 +3469,14 @@ class ShoubanhuaPlugin(Star):
 
         bot_id = self._get_bot_id(event)
         # 传递 bot_id 给 image manager 以过滤，并传入 context 支持 message_id
-        images = await self.img_mgr.extract_images_from_event(event, ignore_id=bot_id, context=self.context)
+        avatars = resolve_avatars(event, bot_id)
+        try:
+            images = await self.img_mgr.extract_images_from_event(
+                event, ignore_id=bot_id, context=self.context, avatar_request=avatars,
+            )
+        except AvatarError as exc:
+            yield event.chain_result([Plain(str(exc))])
+            return
         if images:
             await self._remember_session_image_context(
                 event.unified_msg_origin,
@@ -4010,7 +4083,7 @@ class ShoubanhuaPlugin(Star):
 
     @filter.llm_tool(name="shoubanhua_smart_generate")
     async def smart_generate_tool(self, event: AstrMessageEvent, user_request: str = ""):
-        '''智能判断并生成图片。仅在用户明确表达需要生成图片时才调用。
+        '''智能判断并生成图片。修改现有 QQ 头像优先用 shoubanhua_avatar_edit。仅在用户明确表达需要生成图片时才调用。
 
         调用前请严格判断：
         1. 用户是否明确要求生成/画/创作/处理图片？
@@ -4029,6 +4102,14 @@ class ShoubanhuaPlugin(Star):
         if not self._get_conf_bool("enable_llm_tool", True):
             return self._finalize_llm_tool_result(
                 "[TOOL_UNAVAILABLE] 当前功能暂时不可用。请用自己平时的语气告诉用户现在不方便，别提功能禁用、指令模式等词汇，要自然。")
+
+        # @ 和“我的头像”无需先上传图片，也不依赖旧的关键词置信度或历史图片。
+        avatars = resolve_avatars(event, self._get_bot_id(event))
+        current_text = str(getattr(event, "message_str", "") or "")
+        if avatars and is_drawing_request(current_text or user_request):
+            return await self._edit_image(
+                event, user_request or current_text, task_types="auto", avatars=avatars,
+            )
 
         # 0.1 检查图片生成冷却时间
         uid = norm_id(event.get_sender_id())
@@ -4222,6 +4303,13 @@ class ShoubanhuaPlugin(Star):
         # 获取测试文本
         parts = event.message_str.split(maxsplit=1)
         test_text = parts[1] if len(parts) > 1 else event.message_str
+
+        # 与智能工具使用相同的头像判断，测试命令只检查目标，不下载图片或扣费。
+        avatars = resolve_avatars(event, self._get_bot_id(event))
+        if avatars and is_drawing_request(test_text):
+            detail = avatars.error or f"识别到 {len(avatars.ids)} 个 QQ 头像，将使用图生图。"
+            yield event.chain_result([Plain(f"🔍 智能判断测试结果\n{detail}\n本次仅检查头像来源，未下载或生成图片。")])
+            return
 
         # 获取上下文
         session_id = event.unified_msg_origin

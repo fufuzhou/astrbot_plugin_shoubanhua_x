@@ -3,14 +3,15 @@ import asyncio
 import aiohttp
 import base64
 import ssl
-import re
 import inspect
 from typing import List, Tuple, Optional
 from pathlib import Path
 from PIL import Image as PILImage, ImageFont, ImageDraw
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
-from astrbot.core.message.components import At, Image, Reply
+from astrbot.core.message.components import Image, Reply
 from astrbot import logger
+
+from .avatar import AvatarError, AvatarRequest, resolve_avatars
 
 
 class ImageManager:
@@ -444,21 +445,29 @@ class ImageManager:
 
         return None
 
+    @staticmethod
+    def _verify_avatar(data: bytes) -> None:
+        # QQ 的头像地址也可能返回 HTTP 200 的错误页。
+        with PILImage.open(io.BytesIO(data)) as image:
+            image.verify()
+
     async def get_avatar(self, user_id: str) -> bytes | None:
         uid = str(user_id).strip()
-        if not uid.isdigit():
+        if not uid.isascii() or not uid.isdigit() or uid.startswith("0"):
             return None
         urls = [
             f"https://q4.qlogo.cn/headimg_dl?dst_uin={uid}&spec=640",
-            f"https://q1.qlogo.cn/g?b=qq&nk={uid}&s=640"
+            f"https://q1.qlogo.cn/g?b=qq&nk={uid}&s=640",
         ]
-        for u in urls:
+        for url in urls:
             try:
-                data = await self.load_bytes(u)
-                if data and len(data) > 0:
+                # 单个地址超时后及时尝试备用地址，避免长时间阻塞对话。
+                data = await asyncio.wait_for(self.load_bytes(url), timeout=10)
+                if data:
+                    await asyncio.to_thread(self._verify_avatar, data)
                     return data
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug(f"[ImageManager] QQ 头像读取失败 ({type(exc).__name__})")
         return None
 
     def images_to_pdf(self, images_bytes: List[bytes]) -> bytes:
@@ -595,32 +604,23 @@ class ImageManager:
         return pdf_bytes
 
     async def extract_images_from_event(self, event: AstrMessageEvent, ignore_id: str = None, context=None,
-                                        include_at_avatar: bool = True) -> List[bytes]:
-        """从消息事件中提取所有图片（当前消息多图、引用消息多图、@用户头像） - 并发加速"""
+                                        include_at_avatar: bool = True, *,
+                                        avatar_request: AvatarRequest | None = None) -> List[bytes]:
+        """消息图片在前，头像按指代顺序追加。明确的头像请求必须完整成功。"""
         tasks = []
-        at_users = []
-        seen_at_users = set()
+        if avatar_request and avatar_request.error:
+            raise AvatarError(avatar_request.error)
+        avatars = avatar_request
+        if include_at_avatar and avatars is None:
+            bot_id = ignore_id or getattr(event, "get_self_id", lambda: "")()
+            avatars = resolve_avatars(event, bot_id, mentions_only=True)
 
-        if ignore_id:
-            ignore_id = str(ignore_id).strip()
-
-        # 统计 At 次数和引用发送者 ID，用于过滤自动 At 和触发 Bot 的单次 At
-        reply_sender_id = None
-        at_counts = {}
-        msg_components = getattr(event.message_obj, "message", []) or []
-
-        for seg in msg_components:
-            if isinstance(seg, Reply):
-                if hasattr(seg, "sender_id") and seg.sender_id:
-                    reply_sender_id = str(seg.sender_id).strip()
-            elif isinstance(seg, At):
-                qq = str(seg.qq).strip()
-                if qq and qq != "all":
-                    at_counts[qq] = at_counts.get(qq, 0) + 1
-
-        for seg in msg_components:
+        for seg in getattr(event.message_obj, "message", None) or []:
             # 1. 处理引用消息中的所有图片
             if isinstance(seg, Reply):
+                if avatars and avatars.use_reply:
+                    # “他的头像”仅使用被回复者的身份，原消息里的照片不作为参考。
+                    continue
                 found_in_chain = False
                 if seg.chain:
                     for s_chain in seg.chain:
@@ -648,59 +648,27 @@ class ImageManager:
                 if src and self._is_probably_valid_source(src):
                     tasks.append(self.load_bytes(src))
 
-            # 3. 处理 At 用户头像（借鉴 gemini_image 的自动过滤策略）
-            elif isinstance(seg, At):
-                qq = str(seg.qq).strip()
-                if not qq or qq == "all":
-                    continue
-
-                # 如果这是引用消息附带的自动 At，且只出现了一次，忽略头像
-                if reply_sender_id and qq == reply_sender_id and at_counts.get(qq, 0) == 1:
-                    logger.debug(f"[ImageManager] 忽略引用消息的自动At: {qq}")
-                    continue
-
-                # 如果是触发 Bot 自身的单次 At，忽略头像
-                self_id = str(ignore_id or getattr(event, "get_self_id", lambda: "")() or "").strip()
-                if self_id and qq == self_id and at_counts.get(qq, 0) == 1:
-                    logger.debug(f"[ImageManager] 忽略唤醒Bot的单次At: {qq}")
-                    continue
-
-                if qq not in seen_at_users:
-                    seen_at_users.add(qq)
-                    at_users.append(qq)
-
-        # 4. 纯文本中的显式 @
-        text_ats = re.findall(r'@(\d+)', event.message_str or "")
-        for qq in text_ats:
-            qq = str(qq).strip()
-            if not qq:
-                continue
-            self_id = str(ignore_id or getattr(event, "get_self_id", lambda: "")() or "").strip()
-            if self_id and qq == self_id:
-                continue
-            if qq not in seen_at_users:
-                seen_at_users.add(qq)
-                at_users.append(qq)
-
-        # 5. 头像加载任务
-        if include_at_avatar and at_users:
-            logger.info(f"[ImageManager] 获取到 @用户 头像作为参考图: {at_users}")
-            for uid in at_users:
-                tasks.append(self.get_avatar(uid))
-
-        # 5. 并发执行所有任务
-        if not tasks: return []
+        if avatars:
+            tasks.extend(self.get_avatar(uid) for uid in avatars.ids)
+        if not tasks:
+            return []
         results = await asyncio.gather(*tasks, return_exceptions=True)
+        if avatars:
+            avatar_results = results[-len(avatars.ids):]
+            failed = [str(i) for i, value in enumerate(avatar_results, 1)
+                      if not isinstance(value, bytes) or not value]
+            logger.info(f"[ImageManager] QQ 头像读取成功 {len(avatars.ids) - len(failed)}/{len(avatars.ids)}")
+            if failed and avatar_request:
+                which = "第 " + "、".join(failed) + " 个" if len(avatars.ids) > 1 else ""
+                raise AvatarError(f"未能下载{which}QQ 头像，请稍后重试或直接发送头像图片。")
 
-        # 6. 过滤有效结果
-        img_bytes = []
-        for res in results:
-            if isinstance(res, bytes):
-                img_bytes.append(res)
-            elif isinstance(res, Exception):
-                logger.warning(f"Image extraction error: {res}")
-
-        return img_bytes
+        images = []
+        for result in results:
+            if isinstance(result, bytes) and result:
+                images.append(result)
+            elif isinstance(result, Exception):
+                logger.warning(f"Image extraction error: {type(result).__name__}")
+        return images
 
     def _create_table_sync(self, presets: List[Tuple[str, bool]], data_mgr, font_path: str) -> bytes:
         """(同步) 绘制表格"""
